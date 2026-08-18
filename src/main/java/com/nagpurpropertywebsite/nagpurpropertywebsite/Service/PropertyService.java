@@ -9,6 +9,7 @@ import com.nagpurpropertywebsite.nagpurpropertywebsite.Repository.AdminRepositor
 import com.nagpurpropertywebsite.nagpurpropertywebsite.Repository.PropertyRepository;
 import com.nagpurpropertywebsite.nagpurpropertywebsite.Repository.UserRepository;
 import com.nagpurpropertywebsite.nagpurpropertywebsite.Security.JwtAuthenticationFilter;
+import jakarta.annotation.PreDestroy;
 import jakarta.persistence.EntityNotFoundException;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
@@ -22,6 +23,7 @@ import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Consumer;
 
 @Service
 public class PropertyService {
@@ -37,6 +39,10 @@ public class PropertyService {
 
     @Autowired
     private FirebaseStorageService firebaseStorageService;
+
+    // Created ONCE when the service is built — reused across all requests.
+    // Sized for I/O-bound work (network calls), not CPU cores.
+    private final ExecutorService signingPool = Executors.newFixedThreadPool(50);
 
 
 
@@ -413,56 +419,78 @@ public class PropertyService {
 
     }
 
-
     @Transactional(readOnly = true)
-    public Page<Property> getAllProperties(Pageable pageable) {
+    public Page<Property> fetchProperties(Pageable pageable) {
         Page<Property> properties = propertyRepository.findAll(pageable);
 
-        // Force-load lazy collections on the main thread, inside the open transaction,
-        // before handing anything off to background threads.
-        Map<Long, List<String>> imagesByPropertyId = new HashMap<>();
-        for (Property p : properties.getContent()) {
-            imagesByPropertyId.put(p.getId(),
-                    p.getImages() != null ? new ArrayList<>(p.getImages()) : List.of());
+        // Force-load lazy collections NOW, while the transaction/connection is open.
+        properties.getContent().forEach(p -> {
+            if (p.getImages() != null) p.getImages().size();
+        });
+
+        return properties;
+        // transaction closes here -> DB connection released immediately
+    }
+
+    public void signUrls(List<Property> content) {
+        List<CompletableFuture<Void>> tasks = new ArrayList<>();
+
+        for (Property p : content) {
+            // Every image gets its OWN task — not one task per property.
+            if (p.getImages() != null && !p.getImages().isEmpty()) {
+                List<String> images = p.getImages();
+
+                List<CompletableFuture<String>> imageTasks = images.stream()
+                        .filter(Objects::nonNull)
+                        .map(url -> CompletableFuture.supplyAsync(
+                                () -> getSignedUrlSafely(url), signingPool))
+                        .toList();
+
+                tasks.add(CompletableFuture.allOf(imageTasks.toArray(new CompletableFuture[0]))
+                        .thenRun(() -> p.setImages(
+                                imageTasks.stream().map(CompletableFuture::join).toList())));
+            }
+            // Single-URL fields — one task each.
+            tasks.add(supplyAsyncSafe(p.getVideoUrl(), p::setVideoUrl));
+            tasks.add(supplyAsyncSafe(p.getLayoutMapImg(), p::setLayoutMapImg));
+            tasks.add(supplyAsyncSafe(p.getLandMapImg(), p::setLandMapImg));
+            tasks.add(supplyAsyncSafe(p.getSevenTwelyDoucmnetImg(), p::setSevenTwelyDoucmnetImg));
         }
 
-        ExecutorService executor = Executors.newFixedThreadPool(10);
+        // Wait for everything — safe here because no DB connection is being held.
+        CompletableFuture.allOf(tasks.toArray(new CompletableFuture[0])).join();
+    }
+
+    private CompletableFuture<Void> supplyAsyncSafe(String url, Consumer<String> setter) {
+        if (url == null) return CompletableFuture.completedFuture(null);
+        return CompletableFuture.supplyAsync(() -> getSignedUrlSafely(url), signingPool)
+                .thenAccept(setter);
+    }
+
+    private String getSignedUrlSafely(String url) {
         try {
-            List<CompletableFuture<Void>> futures = properties.getContent().stream()
-                    .map(p -> CompletableFuture.runAsync(
-                            () -> signAllUrls(p, imagesByPropertyId.get(p.getId()), executor), executor))
-                    .toList();
-            CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
-        } finally {
-            executor.shutdown();
+            return firebaseStorageService.generateSignedUrl(url); // your existing S3/whatever signing call
+        } catch (Exception e) {
+            // don't let one bad URL blow up the whole batch
+            return url; // or null, or a placeholder — your call
         }
+    }
 
+
+
+    // @Transactional(readOnly = true)
+    public Page<Property> getAllProperties(Pageable pageable) {
+        Page<Property> properties = fetchProperties(pageable);
+        signUrls(properties.getContent());
         return properties;
     }
 
-    private void signAllUrls(Property property, List<String> imagesSnapshot, ExecutorService executor) {
-        List<CompletableFuture<Void>> futures = new ArrayList<>();
-
-        if (!imagesSnapshot.isEmpty()) {
-            List<CompletableFuture<String>> imageFutures = imagesSnapshot.stream()
-                    .filter(Objects::nonNull)
-                    .map(url -> CompletableFuture.supplyAsync(() -> getSignedUrlSafely(url), executor))
-                    .toList();
-            futures.add(CompletableFuture.allOf(imageFutures.toArray(new CompletableFuture[0]))
-                    .thenRun(() -> property.setImages(imageFutures.stream().map(CompletableFuture::join).toList())));
-        }
-
-        futures.add(CompletableFuture.supplyAsync(() -> getSignedUrlSafely(property.getVideoUrl()), executor)
-                .thenAccept(property::setVideoUrl));
-        futures.add(CompletableFuture.supplyAsync(() -> getSignedUrlSafely(property.getLayoutMapImg()), executor)
-                .thenAccept(property::setLayoutMapImg));
-        futures.add(CompletableFuture.supplyAsync(() -> getSignedUrlSafely(property.getLandMapImg()), executor)
-                .thenAccept(property::setLandMapImg));
-        futures.add(CompletableFuture.supplyAsync(() -> getSignedUrlSafely(property.getSevenTwelyDoucmnetImg()), executor)
-                .thenAccept(property::setSevenTwelyDoucmnetImg));
-
-        CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
+    @PreDestroy
+    public void shutdown() {
+        signingPool.shutdown();
     }
+
+
 
 
 //    public Property editProperty(Long propertyId, PropertyDto dto, List<MultipartFile> imageFiles) {
@@ -553,28 +581,28 @@ public class PropertyService {
 //    }
 
 
-    private String getSignedUrlSafely(String path) {
-
-        if (path == null || path.isBlank()) {
-            return null;
-        }
-
-        try {
-
-            // Already a complete URL
-            if (path.startsWith("http")) {
-                return path;
-            }
-
-            return firebaseStorageService.attachSignedUrls(path);
-
-        } catch (Exception e) {
-
-            System.out.println("File not found : " + path);
-
-            return null;
-        }
-    }
+//    private String getSignedUrlSafely(String path) {
+//
+//        if (path == null || path.isBlank()) {
+//            return null;
+//        }
+//
+//        try {
+//
+//            // Already a complete URL
+//            if (path.startsWith("http")) {
+//                return path;
+//            }
+//
+//            return firebaseStorageService.attachSignedUrls(path);
+//
+//        } catch (Exception e) {
+//
+//            System.out.println("File not found : " + path);
+//
+//            return null;
+//        }
+//    }
 
     public Property createProperty1(PropertyDto dto, List<MultipartFile> images) {
 
@@ -630,35 +658,84 @@ public class PropertyService {
     }
 
 
-
-
-
+    @Transactional(readOnly = true)
     public Optional<Property> getPropertyById(Long id) {
 
         Optional<Property> optionalProperty = propertyRepository.findById(id);
 
         optionalProperty.ifPresent(property -> {
-
-            // Images
-            property.setImages(processImages(property.getImages()));
-
-            // Video
-            property.setVideoUrl(getSignedUrlSafely(property.getVideoUrl()));
-
-            // Layout Map
-            property.setLayoutMapImg(getSignedUrlSafely(property.getLayoutMapImg()));
-
-            // Land Map
-            property.setLandMapImg(getSignedUrlSafely(property.getLandMapImg()));
-
-            // 7/12 / Registry Document
-            property.setSevenTwelyDoucmnetImg(
-                    getSignedUrlSafely(property.getSevenTwelyDoucmnetImg())
-            );
+            if (property.getImages() != null) {
+                property.getImages().size(); // force-load lazy collection while tx is open
+            }
         });
 
         return optionalProperty;
     }
+
+    public Optional<Property> getPropertyWithSignedUrls(Long id) {
+        Optional<Property> optionalProperty = getPropertyById(id);
+
+        optionalProperty.ifPresent(this::signSingleProperty);
+
+        return optionalProperty;
+    }
+
+    private void signSingleProperty(Property property) {
+        List<CompletableFuture<Void>> tasks = new ArrayList<>();
+
+        // Images — one task per image, not sequential
+        if (property.getImages() != null && !property.getImages().isEmpty()) {
+            List<String> images = property.getImages();
+
+            List<CompletableFuture<String>> imageTasks = images.stream()
+                    .filter(Objects::nonNull)
+                    .map(url -> CompletableFuture.supplyAsync(
+                            () -> getSignedUrlSafely(url), signingPool))
+                    .toList();
+
+            tasks.add(CompletableFuture.allOf(imageTasks.toArray(new CompletableFuture[0]))
+                    .thenRun(() -> property.setImages(
+                            imageTasks.stream().map(CompletableFuture::join).toList())));
+        }
+
+        // Single-URL fields — one task each, run in parallel with images and each other
+        tasks.add(supplyAsyncSafe(property.getVideoUrl(), property::setVideoUrl));
+        tasks.add(supplyAsyncSafe(property.getLayoutMapImg(), property::setLayoutMapImg));
+        tasks.add(supplyAsyncSafe(property.getLandMapImg(), property::setLandMapImg));
+        tasks.add(supplyAsyncSafe(property.getSevenTwelyDoucmnetImg(), property::setSevenTwelyDoucmnetImg));
+
+        CompletableFuture.allOf(tasks.toArray(new CompletableFuture[0])).join();
+    }
+
+
+
+
+//    public Optional<Property> getPropertyById(Long id) {
+//
+//        Optional<Property> optionalProperty = propertyRepository.findById(id);
+//
+//        optionalProperty.ifPresent(property -> {
+//
+//            // Images
+//            property.setImages(processImages(property.getImages()));
+//
+//            // Video
+//            property.setVideoUrl(getSignedUrlSafely(property.getVideoUrl()));
+//
+//            // Layout Map
+//            property.setLayoutMapImg(getSignedUrlSafely(property.getLayoutMapImg()));
+//
+//            // Land Map
+//            property.setLandMapImg(getSignedUrlSafely(property.getLandMapImg()));
+//
+//            // 7/12 / Registry Document
+//            property.setSevenTwelyDoucmnetImg(
+//                    getSignedUrlSafely(property.getSevenTwelyDoucmnetImg())
+//            );
+//        });
+//
+//        return optionalProperty;
+//    }
 
 
 
@@ -671,54 +748,51 @@ public class PropertyService {
         return propertyRepository.save(property);
     }
 
+    // ---------------------------------------------------------------
+    // FETCH — ACCEPTED PROPERTIES ONLY (paginated)
+    // ---------------------------------------------------------------
     @Transactional(readOnly = true)
-    public Page<Property> getAcceptedProperties(Pageable pageable) {
-
+    public Page<Property> fetchAcceptedProperties(Pageable pageable) {
         Page<Property> properties = propertyRepository.findByStatus(Status.ACCEPTED, pageable);
 
-        // Force-load lazy collections on the main thread, inside the open transaction.
-        Map<Long, List<String>> imagesByPropertyId = new HashMap<>();
-        for (Property p : properties.getContent()) {
-            imagesByPropertyId.put(p.getId(),
-                    p.getImages() != null ? new ArrayList<>(p.getImages()) : List.of());
-        }
+        properties.getContent().forEach(p -> {
+            if (p.getImages() != null) p.getImages().size(); // force-load lazy collection
+        });
 
-        ExecutorService executor = Executors.newFixedThreadPool(10);
-        try {
-            List<CompletableFuture<Void>> futures = properties.getContent().stream()
-                    .map(p -> CompletableFuture.runAsync(
-                            () -> signImages(p, imagesByPropertyId.get(p.getId())), executor))
-                    .toList();
-            CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
-        } finally {
-            executor.shutdown();
-        }
+        return properties;
+        // transaction closes here -> DB connection released immediately
+    }
 
+   // @Transactional(readOnly = true)
+    public Page<Property> getAcceptedProperties(Pageable pageable) {
+
+        Page<Property> properties = fetchAcceptedProperties(pageable);
+        signUrls(properties.getContent());
         return properties;
     }
 
-    private void signImages(Property property, List<String> imagesSnapshot) {
-        if (imagesSnapshot.isEmpty()) return;
-
-        List<String> updatedImages = imagesSnapshot.parallelStream()
-                .map(image -> {
-                    try {
-                        if (image != null && image.startsWith("http")) {
-                            return image;
-                        } else if (image != null && !image.isEmpty()) {
-                            return firebaseStorageService.attachSignedUrls(image);
-                        }
-                        return null;
-                    } catch (Exception e) {
-                        System.out.println("Image not found: " + image);
-                        return "https://via.placeholder.com/300";
-                    }
-                })
-                .filter(Objects::nonNull)
-                .toList();
-
-        property.setImages(updatedImages);
-    }
+//    private void signImages(Property property, List<String> imagesSnapshot) {
+//        if (imagesSnapshot.isEmpty()) return;
+//
+//        List<String> updatedImages = imagesSnapshot.parallelStream()
+//                .map(image -> {
+//                    try {
+//                        if (image != null && image.startsWith("http")) {
+//                            return image;
+//                        } else if (image != null && !image.isEmpty()) {
+//                            return firebaseStorageService.attachSignedUrls(image);
+//                        }
+//                        return null;
+//                    } catch (Exception e) {
+//                        System.out.println("Image not found: " + image);
+//                        return "https://via.placeholder.com/300";
+//                    }
+//                })
+//                .filter(Objects::nonNull)
+//                .toList();
+//
+//        property.setImages(updatedImages);
+//    }
 
 
 //    public List<Property> getAcceptedProperties() {

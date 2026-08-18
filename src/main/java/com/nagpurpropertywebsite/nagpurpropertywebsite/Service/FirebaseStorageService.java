@@ -3,6 +3,7 @@ package com.nagpurpropertywebsite.nagpurpropertywebsite.Service;
 import com.google.cloud.storage.Acl;
 import com.google.cloud.storage.Blob;
 
+import com.google.cloud.storage.Storage;
 import com.google.firebase.cloud.StorageClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -169,6 +170,8 @@ public class FirebaseStorageService {
             return signedUrl.toString();
         });
     }
+
+
 
     public String attachSignedUrls(String image) {
 

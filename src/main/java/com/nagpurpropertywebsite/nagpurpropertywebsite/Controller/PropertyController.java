@@ -238,9 +238,12 @@ public class PropertyController {
     }
     @GetMapping("/property/{id}")
   //  @PreAuthorize("hasAnyRole('Admin', 'User')")
-    public ResponseEntity<Optional<Property>> getPropertyById(@PathVariable Long id){
-        Optional<Property> property=propertyService.getPropertyById(id);
-        return ResponseEntity.ok(property);
+    public ResponseEntity<Property> getPropertyById(@PathVariable Long id){
+        return propertyService.getPropertyWithSignedUrls(id)
+                .map(ResponseEntity::ok)
+                .orElse(ResponseEntity.notFound().build());
+//        Optional<Property> property=propertyService.getPropertyById(id);
+//        return ResponseEntity.ok(property);
     }
 
     @PatchMapping("/updateStatus/{id}")
