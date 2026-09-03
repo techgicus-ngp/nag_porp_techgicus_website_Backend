@@ -42,7 +42,7 @@ public class PropertyService {
 
     // Created ONCE when the service is built — reused across all requests.
     // Sized for I/O-bound work (network calls), not CPU cores.
-    private final ExecutorService signingPool = Executors.newFixedThreadPool(50);
+    private final ExecutorService signingPool = Executors.newFixedThreadPool(8);
 
 
 
