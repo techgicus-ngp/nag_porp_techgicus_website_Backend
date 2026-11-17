@@ -109,6 +109,7 @@ public class PropertyService {
         // Status
         property.setStatus(Status.PENDING);
 
+        property.setDateTime(dto.getDateTime());
 
         // Logged In User
         property.setUser(user.orElse(null));
@@ -231,6 +232,7 @@ public class PropertyService {
         property.setOwnerEmail(dto.getOwnerEmail());
 
         property.setStatus(Status.PENDING);
+        property.setDateTime(dto.getDateTime());
         property.setUser(user.orElse(null));
 
         try {
@@ -353,6 +355,7 @@ public class PropertyService {
         property.setOwnerName(dto.getOwnerName());
         property.setOwnerPhone(dto.getOwnerPhone());
         property.setOwnerEmail(dto.getOwnerEmail());
+        property.setDateTime(dto.getDateTime());
 
         property.setStatus(Status.PENDING);
         if (loggedInUser != null) {
@@ -625,6 +628,7 @@ public class PropertyService {
         property.setStatus(Status.PENDING);
         property.setFacing(dto.getFacing());
         property.setDimension(dto.getDimension());
+        property.setDateTime(dto.getDateTime());
 
         List<String> imageUrls = new ArrayList<>();
         for (MultipartFile file : images) {
@@ -935,6 +939,7 @@ public class PropertyService {
 
         // Default Status
         property.setStatus(Status.PENDING);
+        property.setDateTime(dto.getDateTime());
 
         // No logged-in user
         property.setUser(null);

@@ -3,6 +3,7 @@ package com.nagpurpropertywebsite.nagpurpropertywebsite.DTO;
 import com.nagpurpropertywebsite.nagpurpropertywebsite.Entity.Enumration.PlotType;
 import com.nagpurpropertywebsite.nagpurpropertywebsite.Entity.Enumration.Status;
 
+import java.time.LocalDateTime;
 import java.util.List;
 
 public class PropertyDto {
@@ -35,6 +36,8 @@ public class PropertyDto {
     private String ratePerSqft;
     private PlotType plotType;
     private String brokerage;
+    private LocalDateTime dateTime;
+
     private Long userId;
 
     public Long getId() {
@@ -275,5 +278,13 @@ public class PropertyDto {
 
     public void setDimension(String dimension) {
         this.dimension = dimension;
+    }
+
+    public LocalDateTime getDateTime() {
+        return dateTime;
+    }
+
+    public void setDateTime(LocalDateTime dateTime) {
+        this.dateTime = dateTime;
     }
 }

@@ -8,6 +8,8 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 
 import jakarta.persistence.*;
+
+import java.time.LocalDateTime;
 import java.util.List;
 
 @Entity
@@ -56,6 +58,8 @@ public class Property {
     private String ownerName;
     private String ownerPhone;
     private String ownerEmail;
+
+    private LocalDateTime dateTime;
 
     @ElementCollection
     private List<String> images; // List of image URLs
@@ -333,6 +337,14 @@ public class Property {
 
     public void setDimension(String dimension) {
         this.dimension = dimension;
+    }
+
+    public LocalDateTime getDateTime() {
+        return dateTime;
+    }
+
+    public void setDateTime(LocalDateTime dateTime) {
+        this.dateTime = dateTime;
     }
 }
 
