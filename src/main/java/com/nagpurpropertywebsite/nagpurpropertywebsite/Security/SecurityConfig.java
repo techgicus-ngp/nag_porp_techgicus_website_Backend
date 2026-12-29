@@ -63,12 +63,23 @@ public class SecurityConfig {
 
         return http.build(); // Return the built SecurityFilterChain
     }
+
+    @Bean
     public CorsConfigurationSource corsConfigurationSource() {
         CorsConfiguration configuration = new CorsConfiguration();
-        configuration.setAllowedOriginPatterns(Collections.singletonList("*"));
-        configuration.setAllowedOrigins(Arrays.asList("https://www.propertiesnagpur.com"));  // Allow specific origins or use "*"
+        configuration.setAllowedOrigins(Arrays.asList(
+                "https://www.propertiesnagpur.com",
+                "https://propertiesnagpur.com",
+                "https://nagpurpropertywebsite.vercel.app",
+                "http://ssconstruction.space",
+                "https://ssconstruction.space",
+                "http://www.ssconstruction.space",
+                "https://www.ssconstruction.space",
+                "http://localhost:3000",
+                "http://localhost:3001"
+        ));  // Exact origins only: no trailing slash, no path
         configuration.setAllowedMethods(Arrays.asList("GET", "POST", "PUT", "DELETE", "PATCH","OPTIONS"));  // Allowed HTTP methods
-        configuration.setAllowedHeaders(Arrays.asList("Authorization", "Content-Type", "X-Requested-With", "x-auth-token", "Accept"));  // Allowed headers
+        configuration.setAllowedHeaders(Collections.singletonList("*"));  // Allow any request header
         configuration.setExposedHeaders(Arrays.asList("Authorization", "x-auth-token"));  // Expose headers to the client
         configuration.setAllowCredentials(true);  // Allow credentials (cookies, authorization headers, etc.)
         configuration.setMaxAge(3600L);  // Cache preflight response for 1 hour
